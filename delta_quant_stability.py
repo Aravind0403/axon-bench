@@ -7,7 +7,7 @@ Controlled PyTorch ablations on Gated DeltaNet (GDN):
     d_k=d_v=128 (M << d_k to isolate precision physics from capacity saturation).
     Compares FP32 reference against BF16, FP16, FP8 (E4M3fn), Naive Per-Tensor INT4,
     Micro-Tiled Block-64 INT4 (step-wise requant), and Scale-Decoupled Block-64 INT4
-    (where alpha_t decays the FP16 block scale directly to prevent decay stalling).
+    (where alpha_t decays the block scale directly in FP32 to prevent decay stalling).
     Logs MQAR accuracy, state cosine similarity vs. FP32, and ||S_t||_F drift.
 
   Ablation B — Temporal Delta-Sparsity Pareto Frontier:

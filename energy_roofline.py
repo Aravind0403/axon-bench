@@ -310,7 +310,7 @@ def evaluate_variant(
 
     elif variant in ("gdn_unfused_fp16", "gdn_fused_fp16", "gdn_fused_int4", "gdn_delta_spike"):
         if variant == "gdn_fused_int4":
-            state_b_per_elem = 0.5 + 2.0 / 64.0  # INT4 + FP16 scale per 64 elements
+            state_b_per_elem = 0.5 + 4.0 / 64.0  # INT4 + FP32 scale per 64 elements (3.56x vs FP16)
             use_int4_state_compute = True
         else:
             state_b_per_elem = 2.0

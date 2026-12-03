@@ -57,13 +57,13 @@ python3 energy_roofline.py
 # Test a custom chip (e.g. 16 MB SRAM edge NPU on LPDDR5 with a 24-layer model)
 python3 energy_roofline.py --sram-mb 16 --dram lpddr5 --layers 24 --d-model 2048 --no-plots
 
-# Phase 2: Verify FP8/BF16/FP16 parity and run 16K quant & delta-sparsity ablations (Plots 3 & 4)
+# Phase 2: Validate FP8/BF16/FP16 parity and run 16K quant & delta-sparsity ablations (Plots 3 & 4)
 python3 delta_quant_stability.py
 
 # Audit real hidden-state activations exported from any HuggingFace/PyTorch model
 python3 delta_quant_stability.py --mode audit_activations --activations-pt path/to/hidden_states.pt
 
-# Phase 3: Verify packed INT4 Triton reference math on CPU (or benchmark on CUDA GPU)
+# Phase 3: Validate packed INT4 reference math on CPU (or benchmark on CUDA GPU)
 python3 kernel_audit.py --dry-run-cpu
 
 # Run automated invariant tests (~4s)
@@ -80,19 +80,20 @@ Evaluating a 32-layer ~3.5B-class model (`d_model = 2560`, `n_kv = 8`, `d_head =
 
 ![Banked-SRAM Residency and KV-Cache Spill Cliff](plots/sram_spill_cliff.png)
 
-| Variant (`L = 16,384`) | Batch | State Footprint | Spills Off-Chip? | State Energy / Tok | Total Energy / Tok (Weights + State) | State Efficiency |
+| Variant (`L = 16,384`) | Batch | State Footprint | Spills Off-Chip? | Modeled State Energy / Tok | Modeled Total Energy / Tok (Weights + State) | Modeled State Efficiency |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **GQA (FP16 KV)** | 1 | `2,048 MB` | Yes (at `L = 512`) | `85,082 μJ` | `147.08 mJ` | `0.063 FLOP/pJ` |
 | **GQA (FP8 KV)** | 1 | `1,024 MB` | Yes (at `L = 1024`) | `41,647 μJ` | `103.65 mJ` | `0.129 FLOP/pJ` |
 | **3:1 Hybrid (24 GDN + 8 GQA)** | 1 | `524 MB` | Yes (at `L ≈ 1664`) | `20,393 μJ` | `83.81 mJ` | `0.068 FLOP/pJ` |
 | **GDN Unfused FP16 (3-pass)** | 1 | `16.0 MB` | **No** | `191.9 μJ` | `64.08 mJ` | `0.306 FLOP/pJ` |
 | **GDN Fused FP16 (1-pass)** | 1 | `16.0 MB` | **No** | `81.2 μJ` | `63.96 mJ` | `0.724 FLOP/pJ` |
-| **GDN Fused INT4-blk64** | 1 | **`4.25 MB`** | **No** | **`16.4 μJ`** | `63.90 mJ` | **`3.583 FLOP/pJ`** |
+| **GDN Fused INT4-blk64** | 1 | **`4.50 MB`** | **No** | **`17.5 μJ`** | `63.90 mJ` | **`3.359 FLOP/pJ`** |
 | **GQA (FP16 KV)** | 16 | `32,768 MB` | Yes | `87,388 μJ` | `91.93 mJ` | `0.061 FLOP/pJ` |
-| **GDN Fused INT4-blk64** | 16 | `68.0 MB` | Slight (`> 64 MB`) | `54.6 μJ` | **`4.74 mJ`** | `1.076 FLOP/pJ` |
+| **GDN Fused FP16 (1-pass)** | 16 | `256.0 MB` | Yes (`> 64 MB`) | `1,057 μJ` | `5.74 mJ` | `0.056 FLOP/pJ` |
+| **GDN Fused INT4-blk64** | 16 | `72.0 MB` | Slight (`> 64 MB`) | `75.8 μJ` | **`4.76 mJ`** | `0.775 FLOP/pJ` |
 
-- **The Spill Cliff:** Crossing 64 MB at `L = 512 → 1024` jumps GQA FP16 state energy **~10.9×** (`276.5 μJ → 3,014.4 μJ`). By `16K` tokens, fused INT4-blk64 GDN consumes **~5,191× less state energy** (`16.4 μJ` vs. `85,082 μJ`).
-- **Honest Weight vs. State Accounting:** At `B = 1`, streaming `1.56 GB` of INT4 weights from HBM3e (`~63.9 mJ/tok`) dominates short contexts until KV spill overtakes weights at `L ≥ 4K–16K`. At `B = 16`, weight reads amortize `16×`, yielding a **~19.4× total energy reduction** (`91.93 mJ → 4.74 mJ`).
+- **Modeled Total Energy (Weights + State, Analytical Model):** At `B = 1`, streaming `1.56 GB` of static INT4 weights from HBM3e (`~63.9 mJ/tok`) dominates short contexts until KV spill overtakes weights at `L ≥ 4K–16K`, yielding a **`2.30×`** modeled total energy reduction at `L = 16K` (`147.08 mJ → 63.90 mJ`, GQA FP16 vs. GDN INT4-blk64). At `B = 16`, weight reads amortize `16×`, yielding a **`~19.3×` modeled total energy reduction** (`91.93 mJ → 4.76 mJ`) while INT4-blk64 cuts `B = 16` GDN state energy `~14.0×` vs. FP16 GDN (`1,057 μJ → 75.8 μJ`).
+- **Modeled State-Only Spill Cliff (Different Architectures, Not Quality-Matched):** Crossing 64 MB at `L = 512 → 1024` jumps modeled GQA FP16 state energy **~10.9×** (`276.5 μJ → 3,014.4 μJ`). By `16K` tokens, modeled **state-only** energy for on-chip INT4-blk64 GDN is **~4,867× lower** than spilled FP16 GQA KV (`17.5 μJ` vs. `85,082 μJ`); note this compares distinct sequence-mixing architectures rather than perplexity-matched models.
 
 ![Energy-Modified Roofline](plots/energy_roofline.png)
 
@@ -117,9 +118,9 @@ Following Neil et al. (2017) and Gao et al. (2018), we trained a 2-layer causal-
 
 - **Honest Negative/Modest Result for Text:** At safe thresholds (`θ = 0.20–0.35`), smooth correlated streams skip **56.2%–75.0%** of operations, whereas non-repeating discrete token projections skip only **18.3%–28.6%** on `W_{q,k,v}` (`39.2%–54.8%` on `W_o`). Combined with `(x_{t-1}, y_{t-1})` SRAM buffers and periodic dense refresh (`K = 64`), delta-coding saves only **~4.8%** total `B = 1` energy in `energy_roofline.py` (`63.96 mJ → 60.92 mJ`).
 
-#### Real LLM Hidden-State Verification (`Qwen/Qwen2.5-0.5B-Instruct`)
+#### Real LLM Hidden-State Audit (`Qwen/Qwen2.5-0.5B-Instruct`)
 
-To validate this beyond synthetic MQAR, we hooked real `input_layernorm` residual activations across early (`L1`), middle (`L12`), and deep (`L22`) layers of `Qwen/Qwen2.5-0.5B-Instruct` on natural English prose (`168` tokens) and Python code (`192` tokens) using `--mode audit_activations`:
+To validate this beyond synthetic MQAR, we hooked real `input_layernorm` residual activations across early (`L1`), middle (`L12`), and deep (`L22`) layers of `Qwen/Qwen2.5-0.5B-Instruct` on natural English prose (`168` tokens) and Python code (`192` tokens) using `--mode audit_activations` (which layer-normalizes the captured states and measures single-layer output `Rel L2` error through a synthetic `D × D` projection `W`, rather than end-to-end model perplexity):
 
 | Qwen2.5-0.5B Layer | Adj-Token Cosine (Eng / Code) | `θ = 0.10` Skipped (`Rel L2` 1.7–2.6%) | `θ = 0.20` Skipped (`Rel L2` 4.6–6.9%) | `θ = 0.35` Skipped (`Rel L2` 10–14%) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -133,42 +134,44 @@ To validate this beyond synthetic MQAR, we hooked real `input_layernorm` residua
 
 ### 4. Phase 3: CUDA/Triton Kernel Audit (`kernel_audit.py`)
 
-Informed directly by Phases 1 and 2, `kernel_audit.py` pivots **away** from unstructured text delta-spiking (which loses to 128-byte coalesced warp loads on GPUs) and benchmarks **Packed INT4 Block-64 State + Scale-Decoupled Decay** against `flash-linear-attention` (`fla`'s `fused_recurrent_gated_delta_rule` FP16 baseline) and a 1-pass Triton FP16 kernel:
+Informed directly by Phases 1 and 2, `kernel_audit.py` pivots **away** from unstructured text delta-spiking (which loses to 128-byte coalesced warp loads on GPUs) and benchmarks **single-token autoregressive decode (`T = 1`)** using **Packed INT4 Block-64 State + Scale-Decoupled Decay** against `flash-linear-attention` (`fla`'s `fused_recurrent_gated_delta_rule` FP16 baseline) and a 1-pass Triton FP16 kernel (`fla`'s chunked kernels such as `chunk_gated_delta_rule` target multi-token prefill/training sequences rather than `T = 1` decode):
 
 1. Store `S_t` as packed `uint8` nibbles (`2 × INT4` per byte, split cleanly as low block `0..63` / high block `64..127`) + FP32 block scales `Sc` (`3.56×` smaller HBM state than FP16).
 2. Execute `Sc *= alpha_t` and on-the-fly nibble dequantization inside registers, repacking nibbles only on active writes (`beta >= 0.05`).
-3. Verify numerical parity locally (`python3 kernel_audit.py --dry-run-cpu`) and run CUDA benchmarks via `python3 kernel_audit.py --batches 1 8 32 64`.
+3. Validate numerical parity against the PyTorch reference locally (`python3 kernel_audit.py --dry-run-cpu`) and run CUDA benchmarks via `python3 kernel_audit.py --batches 1 8 32 64`.
 
-#### Verified RTX 4090 Benchmark (`H = 16`, `d_k = d_v = 128`, `PyTorch 2.15 / Triton 3.9`)
+#### Measured RTX 4090 Benchmark (`H = 16`, `d_k = d_v = 128`, `PyTorch 2.15 / Triton 3.9`)
 
-Parity vs. PyTorch reference: **output cosine = `1.00000`**, max scale diff = `3.73e-09`.
+Validated against PyTorch INT4 reference (1-step parity at `B = 4, β = 1.0`): **output cosine = `1.00000`**, max scale diff = `3.73e-09`.
 
-| Batch (`B`) | Kernel | Latency (`μs`) | Theoretical State IO (`MB`) | Eff. Bandwidth (`GB/s`) | Speedup vs. `fla` / Triton FP16 |
+| Batch (`B`) | Kernel | Latency (`μs`) | Theoretical State IO (`MB`) | Est. Eff. BW (`GB/s`) | Speedup vs. `fla` / Triton FP16 |
 | :---: | :--- | :---: | :---: | :---: | :---: |
 | **1** | `fla` `fused_recurrent` (FP16) | `11.95` | `1.05` | `87.7` | `1.00×` |
 | **1** | Triton Fused FP16 (1-pass) | `5.12` | `1.05` | `204.7` | `2.33×` / `1.00×` |
-| **1** | Triton INT4-Blk64 (active write) | `4.92` | `0.29` | `60.0` | `2.43×` / `1.04×` |
-| **1** | Triton INT4-Blk64 (gated skip) | `4.05` | `0.16` | `40.4` | `2.95×` / `1.26×` |
+| **1** | Triton INT4-Blk64 (0% skip, `β = 1.0`) | `4.92` | `0.29` | `60.0` | `2.43×` / `1.04×` |
+| **1** | Triton INT4-Blk64 (100% skip, `β = 0.008`) | `4.05` | `0.16` | `40.4` | `2.95×` / `1.26×` |
 | **8** | `fla` `fused_recurrent` (FP16) | `21.73` | `8.39` | `386.0` | `1.00×` |
 | **8** | Triton Fused FP16 (1-pass) | `12.22` | `8.39` | `686.5` | `1.78×` / `1.00×` |
-| **8** | Triton INT4-Blk64 (active write) | `7.71` | `2.36` | `306.2` | `2.82×` / `1.58×` |
-| **8** | Triton INT4-Blk64 (gated skip) | `6.87` | `1.31` | `190.7` | `3.16×` / `1.78×` |
+| **8** | Triton INT4-Blk64 (0% skip, `β = 1.0`) | `7.71` | `2.36` | `306.2` | `2.82×` / `1.58×` |
+| **8** | Triton INT4-Blk64 (100% skip, `β = 0.008`) | `6.87` | `1.31` | `190.7` | `3.16×` / `1.78×` |
 | **32** | `fla` `fused_recurrent` (FP16) | `60.63` | `33.55` | `553.4` | `1.00×` |
 | **32** | Triton Fused FP16 (1-pass) | `39.53` | `33.55` | `848.7` | `1.53×` / `1.00×` |
-| **32** | Triton INT4-Blk64 (active write) | `16.84` | `9.44` | `560.4` | `3.60×` / `2.35×` |
-| **32** | Triton INT4-Blk64 (gated skip) | `12.05` | `5.24` | `435.0` | `5.03×` / `3.28×` |
+| **32** | Triton INT4-Blk64 (0% skip, `β = 1.0`) | `16.84` | `9.44` | `560.4` | `3.60×` / `2.35×` |
+| **32** | Triton INT4-Blk64 (100% skip, `β = 0.008`) | `12.05` | `5.24` | `435.0` | `5.03×` / `3.28×` |
 | **64** | `fla` `fused_recurrent` (FP16) | `115.63` | `67.11` | `580.4` | `1.00×` |
 | **64** | Triton Fused FP16 (1-pass) | `78.23` | `67.11` | `857.9` | `1.48×` / `1.00×` |
-| **64** | Triton INT4-Blk64 (active write) | **`28.54`** | `18.87` | `661.3` | **`4.05×` / `2.74×`** |
-| **64** | Triton INT4-Blk64 (gated skip) | **`22.03`** | `10.49` | `475.9` | **`5.25×` / `3.55×`** |
+| **64** | Triton INT4-Blk64 (0% skip, `β = 1.0`) | **`28.54`** | `18.87` | `661.3` | **`4.05×` / `2.74×`** |
+| **64** | Triton INT4-Blk64 (100% skip, `β = 0.008`) | **`22.03`** | `10.49` | `475.9` | **`5.25×` / `3.55×`** |
 
+- **Synthetic Bounding Cases (`0%` vs. `100%` Skip Rate):** `active write` (`β = 1.0`) and `gated skip` (`β = 0.008 < 0.05`) use uniform synthetic `β` tensors rather than real-model gate distributions, so `4.05×` and `5.25×` at `B = 64` represent all-write vs. all-skip bounds; real decode speedup scales with the empirical `β < 0.05` skip fraction.
+- **Estimated Bandwidth Note:** `Est. Eff. BW` is derived from `triton.testing.do_bench` latency and theoretical state bytes moved (no live hardware PMU counters, as `ncu` returned `ERR_NVGPUCTRPERM`); at `B = 1–8`, L2 cache residency and launch overhead dominate.
 - **GPU L2-to-DRAM cliff mirrors Phase 1:** At `B = 1` (`0.52 MB` FP16 state), both FP16 and INT4 reside inside the RTX 4090's `72 MB` L2 cache and kernel launch overhead (`~3–4 μs`) dominates (`5.12 μs` vs. `4.05 μs`). Once state traffic saturates L2 at `B = 32–64` (`33.6–67.1 MB` FP16 IO vs. `9.4–18.9 MB` INT4 active / `5.2–10.5 MB` INT4 gated-skip), **in-register INT4 scale-decoupled decode runs `2.74×–3.55×` faster than 1-pass Triton FP16 and `4.05×–5.25×` faster than `fla`**.
 
 ---
 
 ## Architectural & Hardware Takeaways
 
-1. **Keep active recurrent states SRAM-resident:** Sizing compiler-managed SRAM scratchpads around persistent `d_k × d_v` states (`4.25–16 MB`) eliminates the off-chip DRAM spill cliff across long horizons (`16K+` tokens) and increases concurrent batch capacity (`~3.5×–4×`) on cache-limited GPUs.
+1. **Keep active recurrent states SRAM-resident:** Sizing compiler-managed SRAM scratchpads around persistent `d_k × d_v` states (`4.50–16 MB`) eliminates the off-chip DRAM spill cliff across long horizons (`16K+` tokens) and increases concurrent batch capacity (`~3.5×–4×`) on cache-limited GPUs.
 2. **Decouple exponential decay from low-bit integers:** Supporting in-register FP32 block-scale decay (`s_blk ← α_t · s_blk`) with on-the-fly 4-bit nibble dequantization prevents `α_t ≈ 1` contraction from stalling in INT4/FP8 while cutting memory writeback on gated-skip steps.
 3. **Match delta-spiking to modality and hardware:** Temporal delta-coding pays off on continuous, highly correlated streams (audio/video/sensors) or custom zero-skipping ASICs—not on GPU text kernels where discrete token jumps limit safe sparsity.
 
